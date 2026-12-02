@@ -814,8 +814,31 @@ impl Allocator {
             }
             MemoryLocation::Unknown => vk::MemoryPropertyFlags::empty(),
         };
-        let mut memory_type_index_opt =
-            self.find_memorytype_index(&desc.requirements, mem_loc_preferred_bits);
+        // cadrs: uploads are staged in system memory, not in the GPU memory the CPU reaches
+        // through the PCIe BAR. wgpu makes a `CpuToGpu` buffer only for `MAP_WRITE`, which is
+        // a copy's source (`Queue::write_buffer`'s staging), so the GPU reads it once; but the
+        // CPU's writes into the BAR can be uncached: on an RTX 4090 without resizable BAR they
+        // ran at about 200 MB/s (a 700 KB write took 3.4 ms; 0.03 ms in system memory).
+        let mut memory_type_index_opt = if desc.location == MemoryLocation::CpuToGpu {
+            self.memory_types
+                .iter()
+                .find(|t| {
+                    (1 << t.memory_type_index) & desc.requirements.memory_type_bits != 0
+                        && t.memory_properties.contains(
+                            vk::MemoryPropertyFlags::HOST_VISIBLE
+                                | vk::MemoryPropertyFlags::HOST_COHERENT,
+                        )
+                        && !t
+                            .memory_properties
+                            .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                })
+                .map(|t| t.memory_type_index as u32)
+                .or_else(|| {
+                    self.find_memorytype_index(&desc.requirements, mem_loc_preferred_bits)
+                })
+        } else {
+            self.find_memorytype_index(&desc.requirements, mem_loc_preferred_bits)
+        };
 
         if memory_type_index_opt.is_none() {
             let mem_loc_required_bits = match desc.location {
